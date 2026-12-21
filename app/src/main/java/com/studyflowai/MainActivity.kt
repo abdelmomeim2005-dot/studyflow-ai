@@ -1,6 +1,7 @@
 package com.studyflowai
 
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.os.Bundle
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -31,15 +32,13 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val prefs by lazy { getSharedPreferences("studyflow_settings", MODE_PRIVATE) }
 
     companion object {
-        private const val DEFAULT_MODEL = "gemini-2.5-flash"
-        private val FALLBACK_MODELS = listOf("gemini-2.5-flash", "gemini-2.0-flash", "gemini-1.5-flash")
+        private const val DEFAULT_MODEL = "gemini-flash-latest"
+        private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
+        private val KNOWN_GOOD_MODELS = listOf("gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash")
     }
 
-    private class GeminiHttpException(
-        val code: Int,
-        val googleMessage: String,
-        val reason: String
-    ) : Exception("HTTP $code: $googleMessage" + if (reason.isNotBlank()) " [$reason]" else "")
+    private class GeminiHttpException(val code: Int, val googleMessage: String, val reason: String) :
+        Exception("HTTP $code: $googleMessage" + if (reason.isNotBlank()) " [$reason]" else "")
 
     private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) readPickedFile(uri)
@@ -55,7 +54,6 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             settings.domStorageEnabled = true
             settings.allowFileAccess = true
             settings.allowContentAccess = true
-            settings.javaScriptCanOpenWindowsAutomatically = false
             webViewClient = WebViewClient()
             webChromeClient = WebChromeClient()
             addJavascriptInterface(Bridge(), "Android")
@@ -100,6 +98,8 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         sendJs("window.onTtsReady && window.onTtsReady($arabicOk)")
     }
 
+    // ---------------- JS bridge ----------------
+
     private inner class Bridge {
         @JavascriptInterface fun pickFile() {
             runOnUiThread { filePicker.launch(arrayOf("application/pdf", "text/plain", "*/*")) }
@@ -118,44 +118,25 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             return JSONObject()
                 .put("model", prefs.getString("model", DEFAULT_MODEL))
                 .put("fontSize", prefs.getInt("font_size", 18))
+                .put("lastModel", prefs.getString("last_model", ""))
                 .put("hasKey", sanitizeKey(prefs.getString("api_key", "").orEmpty()).isNotBlank())
                 .toString()
         }
 
-        @JavascriptInterface fun hasKey(): Boolean {
-            return sanitizeKey(prefs.getString("api_key", "").orEmpty()).isNotBlank()
-        }
+        @JavascriptInterface fun hasKey(): Boolean =
+            sanitizeKey(prefs.getString("api_key", "").orEmpty()).isNotBlank()
 
         @JavascriptInterface fun generate(content: String) {
             val key = sanitizeKey(prefs.getString("api_key", "").orEmpty())
             if (key.isBlank()) {
-                sendJs("window.onGenerateError && window.onGenerateError(" + JSONObject.quote(
-                    "مفيش مفتاح Gemini محفوظ على الجهاز. افتح الإعدادات ← الصق المفتاح ← اضغط «حفظ الإعدادات» ← وبعدها «جرب المفتاح»."
-                ) + ")")
+                fail("مفيش مفتاح Gemini محفوظ على الجهاز. افتح الإعدادات ← الصق المفتاح ← «حفظ الإعدادات» ← وبعدها «جرب المفتاح».")
                 return
             }
             if (content.isBlank()) {
-                sendJs("window.onGenerateError && window.onGenerateError(" + JSONObject.quote("النص فاضي. اختار ملف أو الزق كلام المحاضرة الأول.") + ")")
+                fail("النص فاضي. اختار ملف أو الزق كلام المحاضرة الأول.")
                 return
             }
-            worker.execute {
-                val models = modelChain()
-                val errors = mutableListOf<String>()
-                for (m in models) {
-                    sendJs("window.onGenerateProgress && window.onGenerateProgress(" + JSONObject.quote("ببعت للموديل $m ...") + ")")
-                    try {
-                        val text = callGemini(key, m, content.take(80000), tiny = false)
-                        sendJs("window.onGenerated && window.onGenerated(" + JSONObject.quote(text) + "," + JSONObject.quote(m) + ")")
-                        return@execute
-                    } catch (e: GeminiHttpException) {
-                        errors.add(describe(m, e))
-                        if (e.reason == "API_KEY_INVALID" || e.code == 401 || e.code == 403) break
-                    } catch (e: Exception) {
-                        errors.add("$m → " + (e.message ?: e.javaClass.simpleName))
-                    }
-                }
-                sendJs("window.onGenerateError && window.onGenerateError(" + JSONObject.quote(errors.joinToString("\n")) + ")")
-            }
+            worker.execute { runGeneration(key, content.take(80000)) }
         }
 
         @JavascriptInterface fun testKey(typedKey: String) {
@@ -166,23 +147,35 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             }
             sendJs("window.onKeyTestResult && window.onKeyTestResult(null," + JSONObject.quote("بجرب المفتاح...") + ")")
             worker.execute {
-                val models = modelChain()
                 val errors = mutableListOf<String>()
-                for (m in models) {
+                val chain = buildModelChain(errors)
+                sendJs("window.onKeyTestResult && window.onKeyTestResult(null," + JSONObject.quote("بجرب " + chain.joinToString(", ") + " ...") + ")")
+                for (m in chain) {
                     try {
-                        val reply = callGemini(key, m, "قل: تمام", tiny = true)
+                        val reply = callGenerateContent(key, m, "قل: تمام")
+                        prefs.edit().putString("last_model", m).apply()
                         sendJs("window.onKeyTestResult && window.onKeyTestResult(true," + JSONObject.quote(
-                            "المفتاح شغال ✅ — الموديل اللي رد: $m\nرد الموديل: " + reply.take(160)
+                            "المفتاح شغال ✅\nالموديل: $m\nرد الموديل: " + reply.take(160)
                         ) + ")")
                         return@execute
                     } catch (e: GeminiHttpException) {
                         errors.add(describe(m, e))
-                        if (e.reason == "API_KEY_INVALID" || e.code == 401 || e.code == 403) break
+                        if (authFailure(e)) break
                     } catch (e: Exception) {
                         errors.add("$m → " + (e.message ?: e.javaClass.simpleName))
                     }
                 }
-                sendJs("window.onKeyTestResult && window.onKeyTestResult(false," + JSONObject.quote(errors.joinToString("\n")) + ")")
+                try {
+                    val m = chain.firstOrNull() ?: KNOWN_GOOD_MODELS[0]
+                    val reply = callInteractions(key, m, "قل: تمام")
+                    prefs.edit().putString("last_model", "$m (Interactions)").apply()
+                    sendJs("window.onKeyTestResult && window.onKeyTestResult(true," + JSONObject.quote(
+                        "المفتاح شغال ✅ (عن طريق Interactions API)\nالموديل: $m\nرد الموديل: " + reply.take(160)
+                    ) + ")")
+                } catch (e: Exception) {
+                    errors.add("Interactions API → " + (e.message ?: e.javaClass.simpleName))
+                    sendJs("window.onKeyTestResult && window.onKeyTestResult(false," + JSONObject.quote(errors.joinToString("\n")) + ")")
+                }
             }
         }
 
@@ -217,6 +210,113 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    // ---------------- generation ----------------
+
+    private fun runGeneration(key: String, content: String) {
+        val errors = mutableListOf<String>()
+        val chain = buildModelChain(errors)
+        progress("الموديلات المتاحة: " + chain.joinToString(", "))
+
+        for (m in chain) {
+            progress("ببعت للموديل $m ...")
+            try {
+                val text = callGenerateContent(key, m, buildPrompt(content))
+                prefs.edit().putString("last_model", m).apply()
+                sendJs("window.onGenerated && window.onGenerated(" + JSONObject.quote(text) + "," + JSONObject.quote(m) + ")")
+                return
+            } catch (e: GeminiHttpException) {
+                errors.add(describe(m, e))
+                if (authFailure(e)) { failWith(errors); return }
+            } catch (e: Exception) {
+                errors.add("$m → " + (e.message ?: e.javaClass.simpleName))
+            }
+        }
+
+        progress("generateContent فشل مع كل الموديلات، بجرب Interactions API ...")
+        for (m in chain.take(3)) {
+            try {
+                val text = callInteractions(key, m, buildPrompt(content))
+                prefs.edit().putString("last_model", "$m (Interactions)").apply()
+                sendJs("window.onGenerated && window.onGenerated(" + JSONObject.quote(text) + "," + JSONObject.quote("$m (Interactions)") + ")")
+                return
+            } catch (e: Exception) {
+                errors.add("Interactions/$m → " + (e.message ?: e.javaClass.simpleName))
+            }
+        }
+        failWith(errors)
+    }
+
+    private fun fail(msg: String) {
+        sendJs("window.onGenerateError && window.onGenerateError(" + JSONObject.quote(msg) + ")")
+    }
+
+    private fun failWith(errors: List<String>) {
+        fail(errors.joinToString("\n").ifBlank { "فشل غير معروف." })
+    }
+
+    private fun progress(msg: String) {
+        sendJs("window.onGenerateProgress && window.onGenerateProgress(" + JSONObject.quote(msg) + ")")
+    }
+
+    private fun authFailure(e: GeminiHttpException): Boolean =
+        e.reason == "API_KEY_INVALID" || e.code == 401 || e.code == 403
+
+    private fun describe(model: String, e: GeminiHttpException): String {
+        val reason = if (e.reason.isNotBlank()) " (${e.reason})" else ""
+        return "$model → HTTP ${e.code}: ${e.googleMessage}$reason"
+    }
+
+    private fun buildModelChain(errors: MutableList<String>): List<String> {
+        val chain = LinkedHashSet<String>()
+        try {
+            val discovered = listModels(sanitizeKey(prefs.getString("api_key", "").orEmpty()))
+            if (discovered.isEmpty()) errors.add("اكتشاف الموديلات: القائمة رجعت فاضية.")
+            chain.addAll(discovered.take(3))
+        } catch (e: Exception) {
+            errors.add("اكتشاف الموديلات: " + (e.message ?: e.javaClass.simpleName))
+        }
+        val selected = prefs.getString("model", DEFAULT_MODEL).orEmpty().trim()
+        if (selected.isNotBlank() && selected != DEFAULT_MODEL) chain.add(selected)
+        chain.addAll(KNOWN_GOOD_MODELS)
+        return chain.toList().take(6)
+    }
+
+    private fun listModels(apiKey: String): List<String> {
+        var r = httpGet("$BASE/models?pageSize=200", apiKey, useQueryParam = false)
+        if (r.first == 401 || r.first == 403) r = httpGet("$BASE/models?pageSize=200", apiKey, useQueryParam = true)
+        if (r.first !in 200..299) {
+            val parsed = parseGoogleError(r.second)
+            throw GeminiHttpException(r.first, parsed.first, parsed.second)
+        }
+        val arr = JSONObject(r.second).optJSONArray("models") ?: return emptyList()
+        val names = mutableListOf<String>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val name = o.optString("name", "").removePrefix("models/")
+            if (name.isBlank()) continue
+            val methods = o.optJSONArray("supportedGenerationMethods")
+            var supports = methods == null
+            if (methods != null) {
+                for (j in 0 until methods.length()) {
+                    if (methods.optString(j) == "generateContent") { supports = true; break }
+                }
+            }
+            if (supports) names.add(name)
+        }
+        fun score(n: String): Int {
+            var s = 0
+            if (n.contains("flash-latest")) s -= 200
+            if (n.contains("3.8-flash")) s -= 150
+            if (n.contains("flash")) s -= 80
+            if (n.contains("lite")) s += 40
+            if (n.contains("pro")) s += 60
+            if (n.contains("tts") || n.contains("image") || n.contains("live") ||
+                n.contains("embedding") || n.contains("vision") || n.contains("audio")) s += 1000
+            return s
+        }
+        return names.filter { score(it) < 1000 }.sortedBy { score(it) }
+    }
+
     private fun sanitizeKey(raw: String): String {
         return raw.replace("\u00A0", " ")
             .replace("\r", "")
@@ -226,42 +326,72 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             .trim()
     }
 
-    private fun modelChain(): List<String> {
-        val selected = prefs.getString("model", DEFAULT_MODEL).orEmpty().trim()
-        val chain = LinkedHashSet<String>()
-        if (selected.isNotBlank()) chain.add(selected)
-        chain.addAll(FALLBACK_MODELS)
-        return chain.toList()
-    }
+    // ---------------- http ----------------
 
-    private fun describe(model: String, e: GeminiHttpException): String {
-        val reason = if (e.reason.isNotBlank()) " (${e.reason})" else ""
-        return "$model → HTTP ${e.code}: ${e.googleMessage}$reason"
-    }
-
-    private fun readPickedFile(uri: Uri) {
-        worker.execute {
-            try {
-                val type = contentResolver.getType(uri) ?: ""
-                val name = uri.lastPathSegment ?: ""
-                val isPdf = type == "application/pdf" || name.lowercase().endsWith(".pdf")
-                val text = if (isPdf) {
-                    contentResolver.openInputStream(uri)!!.use { input ->
-                        PDDocument.load(input).use { doc -> PDFTextStripper().getText(doc) }
-                    }
-                } else {
-                    contentResolver.openInputStream(uri)!!.bufferedReader(Charsets.UTF_8).use(BufferedReader::readText)
-                }
-                if (text.isBlank()) {
-                    sendJs("window.onGenerateError && window.onGenerateError(" + JSONObject.quote("الملف مفيهوش نص مقروء. لو PDF ممسوح ضوئيًا محتاج OCR، أو الزق النص يدوي.") + ")")
-                } else {
-                    sendJs("window.onFileLoaded && window.onFileLoaded(" + JSONObject.quote(text.take(80000)) + ")")
-                }
-            } catch (e: Exception) {
-                sendJs("window.onGenerateError && window.onGenerateError(" + JSONObject.quote("تعذر قراءة الملف: " + (e.message ?: e.javaClass.simpleName)) + ")")
-            }
+    private fun httpPost(urlString: String, apiKey: String, body: String, useQueryParam: Boolean): Pair<Int, String> {
+        val url = if (useQueryParam) "$urlString" + (if (urlString.contains("?")) "&" else "?") + "key=" + URLEncoder.encode(apiKey, "UTF-8") else urlString
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = 30000
+            readTimeout = 120000
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            if (!useQueryParam) setRequestProperty("x-goog-api-key", apiKey)
+        }
+        return try {
+            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            Pair(code, stream?.bufferedReader()?.use { it.readText() } ?: "")
+        } catch (e: Exception) {
+            throw IllegalStateException("فشل الاتصال بالشبكة: " + e.javaClass.simpleName + ": " + (e.message ?: ""))
+        } finally {
+            conn.disconnect()
         }
     }
+
+    private fun httpGet(urlString: String, apiKey: String, useQueryParam: Boolean): Pair<Int, String> {
+        val url = if (useQueryParam) "$urlString" + (if (urlString.contains("?")) "&" else "?") + "key=" + URLEncoder.encode(apiKey, "UTF-8") else urlString
+        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
+            requestMethod = "GET"
+            connectTimeout = 30000
+            readTimeout = 60000
+            if (!useQueryParam) setRequestProperty("x-goog-api-key", apiKey)
+        }
+        return try {
+            val code = conn.responseCode
+            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+            Pair(code, stream?.bufferedReader()?.use { it.readText() } ?: "")
+        } catch (e: Exception) {
+            throw IllegalStateException("فشل الاتصال بالشبكة: " + e.javaClass.simpleName + ": " + (e.message ?: ""))
+        } finally {
+            conn.disconnect()
+        }
+    }
+
+    private fun parseGoogleError(raw: String): Pair<String, String> {
+        var message = raw.take(400)
+        var reason = ""
+        try {
+            val err = JSONObject(raw).optJSONObject("error")
+            if (err != null) {
+                message = err.optString("message", message)
+                val status = err.optString("status", "")
+                if (status.isNotBlank()) message = "$message ($status)"
+                val details = err.optJSONArray("details")
+                if (details != null) {
+                    for (i in 0 until details.length()) {
+                        val d = details.optJSONObject(i) ?: continue
+                        val r = d.optString("reason", "")
+                        if (r.isNotBlank()) { reason = r; break }
+                    }
+                }
+            }
+        } catch (_: Exception) { }
+        return Pair(message, reason)
+    }
+
+    // ---------------- gemini calls ----------------
 
     private fun buildPrompt(source: String): String = """
         أنت مدرس عربي ممتاز. اقرأ محتوى المحاضرة التالي وأنشئ شرحاً تعليمياً واضحاً باللغة العربية.
@@ -275,82 +405,31 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         $source
     """.trimIndent()
 
-    private fun httpPost(urlString: String, apiKey: String, body: String, useQueryParam: Boolean): Pair<Int, String> {
-        val url = if (useQueryParam) "$urlString?key=" + URLEncoder.encode(apiKey, "UTF-8") else urlString
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = 30000
-            readTimeout = 120000
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json; charset=utf-8")
-            if (!useQueryParam) setRequestProperty("x-goog-api-key", apiKey)
-        }
-        return try {
-            conn.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-            val code = conn.responseCode
-            val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-            val response = stream?.bufferedReader()?.use { it.readText() } ?: ""
-            Pair(code, response)
-        } catch (e: Exception) {
-            throw IllegalStateException("فشل الاتصال بالشبكة: " + e.javaClass.simpleName + ": " + (e.message ?: ""))
-        } finally {
-            conn.disconnect()
-        }
-    }
-
-    private fun callGemini(apiKey: String, model: String, source: String, tiny: Boolean): String {
-        val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/" +
-            URLEncoder.encode(model, "UTF-8") + ":generateContent"
-
+    private fun callGenerateContent(apiKey: String, model: String, prompt: String): String {
+        val endpoint = "$BASE/models/" + URLEncoder.encode(model, "UTF-8") + ":generateContent"
         val generationConfig = JSONObject()
-        if (tiny) {
-            generationConfig.put("maxOutputTokens", 32)
-        } else {
-            generationConfig.put("responseMimeType", "application/json")
-            generationConfig.put("maxOutputTokens", 8192)
-        }
-        if (model.startsWith("gemini-2.5")) {
+            .put("responseMimeType", "application/json")
+            .put("maxOutputTokens", 8192)
+        if (model.startsWith("gemini-2.5") || model.startsWith("gemini-3")) {
             generationConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
         }
         val body = JSONObject()
-            .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", buildPrompt(source))))))
+            .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
             .put("generationConfig", generationConfig)
             .toString()
 
         var response = httpPost(endpoint, apiKey, body, useQueryParam = false)
-        if (response.first == 401 || response.first == 403) {
-            response = httpPost(endpoint, apiKey, body, useQueryParam = true)
-        }
+        if (response.first == 401 || response.first == 403) response = httpPost(endpoint, apiKey, body, useQueryParam = true)
         val code = response.first
         val raw = response.second
-
         if (code !in 200..299) {
-            var message = raw.take(400)
-            var reason = ""
-            try {
-                val err = JSONObject(raw).optJSONObject("error")
-                if (err != null) {
-                    message = err.optString("message", message)
-                    val status = err.optString("status", "")
-                    if (status.isNotBlank()) message = "$message ($status)"
-                    val details = err.optJSONArray("details")
-                    if (details != null) {
-                        for (i in 0 until details.length()) {
-                            val d = details.optJSONObject(i) ?: continue
-                            val r = d.optString("reason", "")
-                            if (r.isNotBlank()) { reason = r; break }
-                        }
-                    }
-                }
-            } catch (_: Exception) { }
-            throw GeminiHttpException(code, message, reason)
+            val parsed = parseGoogleError(raw)
+            throw GeminiHttpException(code, parsed.first, parsed.second)
         }
-
         val json = JSONObject(raw)
         val candidates = json.optJSONArray("candidates")
         if (candidates == null || candidates.length() == 0) {
-            val feedback = json.optJSONObject("promptFeedback")
-            val blockReason = feedback?.optString("blockReason", "").orEmpty()
+            val blockReason = json.optJSONObject("promptFeedback")?.optString("blockReason", "").orEmpty()
             if (blockReason.isNotBlank()) throw IllegalStateException("جوجل رفضت المحتوى: $blockReason")
             throw IllegalStateException("رد جوجل مفيهوش candidates: " + raw.take(300))
         }
@@ -358,15 +437,86 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         val parts = cand.optJSONObject("content")?.optJSONArray("parts")
         val sb = StringBuilder()
         if (parts != null) {
-            for (i in 0 until parts.length()) {
-                sb.append(parts.getJSONObject(i).optString("text", ""))
-            }
+            for (i in 0 until parts.length()) sb.append(parts.getJSONObject(i).optString("text", ""))
         }
         val finish = cand.optString("finishReason", "")
-        if (sb.isBlank()) {
-            throw IllegalStateException("الموديل رجع رد فاضي" + if (finish.isNotBlank()) " (finishReason: $finish)" else "")
-        }
+        if (sb.isBlank()) throw IllegalStateException("الموديل رجع رد فاضي" + if (finish.isNotBlank()) " (finishReason: $finish)" else "")
         return sb.toString()
+    }
+
+    private fun callInteractions(apiKey: String, model: String, prompt: String): String {
+        val endpoint = "$BASE/interactions"
+        val body = JSONObject().put("model", model).put("input", prompt).toString()
+        var response = httpPost(endpoint, apiKey, body, useQueryParam = false)
+        if (response.first == 401 || response.first == 403) response = httpPost(endpoint, apiKey, body, useQueryParam = true)
+        val code = response.first
+        val raw = response.second
+        if (code !in 200..299) {
+            val parsed = parseGoogleError(raw)
+            throw GeminiHttpException(code, parsed.first, parsed.second)
+        }
+        val sb = StringBuilder()
+        collectText(JSONObject(raw), sb)
+        val text = sb.toString().trim()
+        if (text.isBlank()) throw IllegalStateException("رد Interactions مفيهوش نص: " + raw.take(300))
+        return text
+    }
+
+    private fun collectText(node: Any?, sb: StringBuilder) {
+        when (node) {
+            is JSONObject -> {
+                val keys = node.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    val v = node.opt(k)
+                    if (v is String) {
+                        val lk = k.lowercase()
+                        if (lk == "text" || lk == "output_text" || lk == "content") sb.append(v).append("\n")
+                    } else {
+                        collectText(v, sb)
+                    }
+                }
+            }
+            is JSONArray -> for (i in 0 until node.length()) collectText(node.opt(i), sb)
+        }
+    }
+
+    // ---------------- files ----------------
+
+    private fun readPickedFile(uri: Uri) {
+        worker.execute {
+            var name = uri.lastPathSegment ?: "ملف"
+            try {
+                contentResolver.query(uri, null, null, null, null)?.use { c ->
+                    val idx = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0 && c.moveToFirst()) name = c.getString(idx) ?: name
+                }
+            } catch (_: Exception) { }
+            try {
+                val type = contentResolver.getType(uri) ?: ""
+                val isPdf = type == "application/pdf" || name.lowercase().endsWith(".pdf")
+                var pages = 0
+                val text = if (isPdf) {
+                    contentResolver.openInputStream(uri)!!.use { input ->
+                        PDDocument.load(input).use { doc ->
+                            pages = doc.numberOfPages
+                            PDFTextStripper().getText(doc)
+                        }
+                    }
+                } else {
+                    contentResolver.openInputStream(uri)!!.bufferedReader(Charsets.UTF_8).use(BufferedReader::readText)
+                }
+                if (text.isBlank()) {
+                    fail("الملف مفيهوش نص مقروء. لو PDF ممسوح ضوئيًا محتاج OCR، أو الزق النص يدوي.")
+                } else {
+                    sendJs("window.onFileLoaded && window.onFileLoaded(" +
+                        JSONObject.quote(text.take(80000)) + "," +
+                        JSONObject.quote(name) + "," + pages + ")")
+                }
+            } catch (e: Exception) {
+                fail("تعذر قراءة الملف: " + (e.message ?: e.javaClass.simpleName))
+            }
+        }
     }
 
     private fun sendJs(script: String) {

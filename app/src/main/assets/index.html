@@ -27,6 +27,10 @@ footer{padding:14px;text-align:center;color:#8991a2;font-size:12px}
 #banner pre{white-space:pre-wrap;font-family:inherit;font-size:14px;line-height:1.7;margin:0;color:#7a1f1f;direction:ltr;text-align:left}
 #banner.info pre{color:#1d3a8a;direction:rtl;text-align:right}
 #banner .close{margin-top:10px;background:#f1f3f7;color:#273247}
+.filecard{background:#f7f9ff;border:1px solid #dbe4ff;border-radius:16px;padding:14px;margin:6px 0 12px}
+.filecard .fc-name{font-weight:800;font-size:16px;margin-bottom:4px;word-break:break-all}
+.filecard .fc-meta{color:var(--muted);font-size:14px;margin-bottom:10px}
+.filecard button{width:100%;background:#eef2ff;color:#2448d8}
 #keyTestOut{white-space:pre-wrap;font-family:inherit;font-size:14px;background:#f7f9ff;border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:10px;display:none;direction:ltr;text-align:left}
 </style>
 </head>
@@ -40,8 +44,14 @@ footer{padding:14px;text-align:center;color:#8991a2;font-size:12px}
 <main>
 <section id="home" class="screen">
 <div class="panel"><h1>خلّي مذاكرتك أسهل</h1><p class="muted">ارفع محاضرتك أو الصق النص، وسيحوّله StudyFlow AI إلى شرح صوتي وكويز.</p>
-<div class="actions"><button onclick="Android.pickFile()">اختيار PDF أو TXT</button><button class="ghost" onclick="document.getElementById('source').value=''">مسح النص</button></div>
-<label for="source">محتوى المحاضرة</label><textarea id="source" placeholder="الصق نص المحاضرة هنا..."></textarea>
+<div class="actions"><button onclick="Android.pickFile()">اختيار PDF أو TXT</button><button class="ghost" onclick="clearSource()">مسح النص</button></div>
+<div id="fileCard" class="filecard hidden">
+  <div class="fc-name" id="fcName"></div>
+  <div class="fc-meta" id="fcMeta"></div>
+  <button onclick="toggleSource()" id="fcToggle">عرض النص</button>
+</div>
+<label for="source" id="sourceLabel" class="hidden">محتوى المحاضرة</label>
+<div id="sourceWrap"><textarea id="source" placeholder="الصق نص المحاضرة هنا..." oninput="onSourceTyped()"></textarea></div>
 <button style="width:100%" onclick="startGeneration()">ابدأ الشرح</button>
 <div id="status">جاهز لاستقبال المحاضرة.</div>
 </div>
@@ -67,11 +77,12 @@ footer{padding:14px;text-align:center;color:#8991a2;font-size:12px}
 <div class="panel"><h1>الإعدادات</h1>
 <label>Gemini API Key</label><input id="apiKey" type="password" placeholder="الصق مفتاح API هنا" autocomplete="off">
 <p class="muted" id="keyHint">يُحفظ المفتاح محلياً على جهازك ولا يُضمّن داخل ملفات التطبيق.</p>
-<label>الموديل</label><select id="model"><option value="gemini-2.5-flash">gemini-2.5-flash (افتراضي)</option><option value="gemini-2.5-pro">gemini-2.5-pro</option><option value="gemini-2.0-flash">gemini-2.0-flash</option><option value="gemini-1.5-flash">gemini-1.5-flash</option></select>
+<label>الموديل</label><select id="model"><option value="auto">اكتشاف تلقائي (مستحسن)</option><option value="gemini-flash-latest">gemini-flash-latest</option><option value="gemini-3.8-flash">gemini-3.8-flash</option><option value="gemini-2.5-flash">gemini-2.5-flash</option></select>
 <label>حجم الخط: <span id="fontLabel">18</span></label><input id="fontSize" type="range" min="14" max="30" value="18" oninput="fontLabel.textContent=this.value">
 <button style="width:100%" onclick="saveSettings()">حفظ الإعدادات</button>
 <button class="ghost" style="width:100%;margin-top:10px" onclick="testKey()">جرب المفتاح</button>
 <pre id="keyTestOut"></pre>
+<p class="muted" id="lastModelLine" style="margin-top:6px"></p>
 </div></section>
 </main>
 <footer>StudyFlow AI · تعلّم خطوة بخطوة</footer>
@@ -103,6 +114,13 @@ function showBanner(title, text, info){
 function hideBanner(){ $('banner').style.display='none'; }
 
 /* ---------- generate ---------- */
+function onSourceTyped(){
+  if($('source').value.trim()){
+    $('fileCard').classList.add('hidden');
+    $('sourceWrap').classList.remove('hidden');
+    $('sourceLabel').classList.remove('hidden');
+  }
+}
 function startGeneration(){
   hideBanner();
   const text=$('source').value.trim();
@@ -121,7 +139,42 @@ function startGeneration(){
   catch(e){ showBanner('مشكلة في التطبيق', String(e)); }
 }
 
-function onFileLoaded(text){ $('source').value=text; status('تم تحميل الملف ('+text.length+' حرف). راجع النص ثم اضغط ابدأ الشرح.'); hideBanner(); }
+function wordsOf(t){ return (String(t||'').trim().match(/\S+/g)||[]).length; }
+function showFileCard(name, text, pages){
+  $('fcName').textContent=name||'ملف';
+  const words=wordsOf(text);
+  $('fcMeta').textContent=(pages>0?('عدد الصفحات: '+pages+' · '):'')+'عدد الكلمات: '+words;
+  $('fileCard').classList.remove('hidden');
+  $('sourceWrap').classList.add('hidden');
+  $('sourceLabel').classList.add('hidden');
+  $('fcToggle').textContent='عرض النص';
+}
+function toggleSource(){
+  const w=$('sourceWrap');
+  const hidden=w.classList.contains('hidden');
+  if(hidden){
+    w.classList.remove('hidden');
+    $('sourceLabel').classList.remove('hidden');
+    $('fcToggle').textContent='إخفاء النص';
+  }else{
+    w.classList.add('hidden');
+    $('sourceLabel').classList.add('hidden');
+    $('fcToggle').textContent='عرض النص';
+  }
+}
+function clearSource(){
+  $('source').value='';
+  $('fileCard').classList.add('hidden');
+  $('sourceWrap').classList.remove('hidden');
+  $('sourceLabel').classList.remove('hidden');
+  status('اتمسح.');
+}
+function onFileLoaded(text, name, pages){
+  $('source').value=text;
+  showFileCard(name||'ملف', text, pages||0);
+  status('تم قراءة الملف. اضغط «ابدأ الشرح».');
+  hideBanner();
+}
 function onGenerateProgress(msg){ status(msg); showBanner('جاري التوليد', msg, true); }
 function onGenerateError(msg){
   status('فشل التوليد.');
@@ -197,6 +250,7 @@ function onGenerated(raw, model){
   lesson=data; index=0; quizIndex=0; score=0; answered=false;
   try{ Android.saveLesson(JSON.stringify(data)); }catch(e){}
   hideBanner();
+  refreshKeyHint();
   status('تم التوليد بالموديل '+(data.model||'')+' — '+data.explanation.length+' نقطة و'+data.quiz.length+' سؤال.');
   show('lesson');
   startPlayback(0);
@@ -345,7 +399,7 @@ function onKeyTestResult(ok, msg){
   const out=$('keyTestOut');
   out.style.display='block';
   out.textContent=msg||'';
-  if(ok===true){ out.style.color='#1f7a45'; showBanner('المفتاح شغال', msg, true); }
+  if(ok===true){ out.style.color='#1f7a45'; refreshKeyHint(); showBanner('المفتاح شغال', msg, true); }
   else if(ok===false){ out.style.color='#a3261c'; showBanner('المفتاح مش شغال — التفاصيل:', msg, false); }
 }
 function refreshKeyHint(){
@@ -353,6 +407,7 @@ function refreshKeyHint(){
     const s=JSON.parse(Android.getSettings());
     $('keyHint').textContent = s.hasKey ? 'فيه مفتاح محفوظ على جهازك. اكتب مفتاح جديد لو عايز تغيّره.' : 'يُحفظ المفتاح محلياً على جهازك ولا يُضمّن داخل ملفات التطبيق.';
     if(s.hasKey) $('apiKey').placeholder='مفتاح محفوظ — اكتب مفتاح جديد للتغيير';
+    $('lastModelLine').textContent = s.lastModel ? ('آخر موديل نجح: '+s.lastModel) : '';
   }catch(e){}
 }
 function onTtsReady(ok){ if(!ok) hint('تنبيه: بيانات الصوت العربي مش متاحة على الجهاز، السبورة هتشتغل بدون صوت.'); }
@@ -360,7 +415,8 @@ function onTtsReady(ok){ if(!ok) hint('تنبيه: بيانات الصوت ال�
 (function init(){
   try{
     const s=JSON.parse(Android.getSettings());
-    $('model').value=s.model||'gemini-2.5-flash';
+    $('model').value=s.model||'auto';
+    $('lastModelLine').textContent = s.lastModel ? ('آخر موديل نجح: '+s.lastModel) : '';
     $('fontSize').value=s.fontSize||18;
     $('fontLabel').textContent=$('fontSize').value;
     window.lessonFont=Number($('fontSize').value);
