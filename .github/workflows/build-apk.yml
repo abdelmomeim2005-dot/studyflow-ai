@@ -36,21 +36,42 @@ jobs:
           yes | sdkmanager --licenses > /dev/null || true
           sdkmanager 'platforms;android-35' 'build-tools;35.0.0'
 
-      - name: Build debug APK
-        run: gradle --no-daemon -Pkotlin.jvm.target.validation.mode=warning assembleDebug
+      - name: Decode signing keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "KEYSTORE_B64 secret is missing" >&2
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/studyflow.jks"
+          ls -l "$RUNNER_TEMP/studyflow.jks"
+
+      - name: Build signed release APK
+        env:
+          KEYSTORE_PATH: ${{ runner.temp }}/studyflow.jks
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: gradle --no-daemon -Pkotlin.jvm.target.validation.mode=warning assembleRelease
+
+      - name: Show APK signature
+        run: |
+          APK="app/build/outputs/apk/release/app-release.apk"
+          "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --print-certs "$APK"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: StudyFlowAI-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: StudyFlowAI-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
 
       - name: Publish APK as release asset
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          APK="app/build/outputs/apk/debug/app-debug.apk"
+          APK="app/build/outputs/apk/release/app-release.apk"
           gh release create "apk-${GITHUB_RUN_NUMBER}" "$APK" \
-            --title "StudyFlow AI debug APK (run ${GITHUB_RUN_NUMBER})" \
-            --notes "Debug APK built from commit ${GITHUB_SHA} by GitHub Actions."
+            --title "StudyFlow AI ${GITHUB_REF_NAME} (run ${GITHUB_RUN_NUMBER})" \
+            --notes "Release APK signed with the project signing key. Commit ${GITHUB_SHA}."
