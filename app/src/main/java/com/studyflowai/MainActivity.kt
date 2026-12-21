@@ -32,9 +32,14 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val prefs by lazy { getSharedPreferences("studyflow_settings", MODE_PRIVATE) }
 
     companion object {
-        private const val DEFAULT_MODEL = "gemini-flash-latest"
+        private const val DEFAULT_MODEL = "gemini-3.5-flash-lite"
         private const val BASE = "https://generativelanguage.googleapis.com/v1beta"
-        private val KNOWN_GOOD_MODELS = listOf("gemini-flash-latest", "gemini-3.8-flash", "gemini-2.5-flash")
+        private val PRIORITY_MODELS = listOf(
+            "gemini-3.5-flash-lite",
+            "gemini-3.8-flash",
+            "gemini-flash-latest",
+            "gemini-3.5-flash"
+        )
     }
 
     private class GeminiHttpException(val code: Int, val googleMessage: String, val reason: String) :
@@ -147,34 +152,35 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             }
             sendJs("window.onKeyTestResult && window.onKeyTestResult(null," + JSONObject.quote("بجرب المفتاح...") + ")")
             worker.execute {
-                val errors = mutableListOf<String>()
-                val chain = buildModelChain(errors)
-                sendJs("window.onKeyTestResult && window.onKeyTestResult(null," + JSONObject.quote("بجرب " + chain.joinToString(", ") + " ...") + ")")
+                val notes = mutableListOf<String>()
+                val chain = buildModelChain(mutableListOf())
                 for (m in chain) {
                     try {
-                        val reply = callGenerateContent(key, m, "قل: تمام")
+                        val reply = callWithRetry(key, m, "قل: تمام", useInteractions = false, tiny = true)
                         prefs.edit().putString("last_model", m).apply()
+                        notes.add(m + ": شغال ✅")
                         sendJs("window.onKeyTestResult && window.onKeyTestResult(true," + JSONObject.quote(
-                            "المفتاح شغال ✅\nالموديل: $m\nرد الموديل: " + reply.take(160)
+                            "المفتاح شغال ✅\n" + notes.joinToString("\n") + "\n\nرد الموديل: " + reply.take(120)
                         ) + ")")
                         return@execute
                     } catch (e: GeminiHttpException) {
-                        errors.add(describe(m, e))
+                        notes.add(m + ": " + if (e.code == 503) "503 (جوجل مشغولة)" else "HTTP " + e.code + " — " + e.googleMessage.take(90))
                         if (authFailure(e)) break
                     } catch (e: Exception) {
-                        errors.add("$m → " + (e.message ?: e.javaClass.simpleName))
+                        notes.add(m + ": " + (e.message ?: e.javaClass.simpleName))
                     }
                 }
+                val first = chain.firstOrNull() ?: DEFAULT_MODEL
                 try {
-                    val m = chain.firstOrNull() ?: KNOWN_GOOD_MODELS[0]
-                    val reply = callInteractions(key, m, "قل: تمام")
-                    prefs.edit().putString("last_model", "$m (Interactions)").apply()
+                    val reply = callWithRetry(key, first, "قل: تمام", useInteractions = true, tiny = true)
+                    prefs.edit().putString("last_model", first + " (Interactions)").apply()
+                    notes.add("Interactions/" + first + ": شغال ✅")
                     sendJs("window.onKeyTestResult && window.onKeyTestResult(true," + JSONObject.quote(
-                        "المفتاح شغال ✅ (عن طريق Interactions API)\nالموديل: $m\nرد الموديل: " + reply.take(160)
+                        "المفتاح شغال ✅ (Interactions API)\n" + notes.joinToString("\n") + "\n\nرد الموديل: " + reply.take(120)
                     ) + ")")
                 } catch (e: Exception) {
-                    errors.add("Interactions API → " + (e.message ?: e.javaClass.simpleName))
-                    sendJs("window.onKeyTestResult && window.onKeyTestResult(false," + JSONObject.quote(errors.joinToString("\n")) + ")")
+                    notes.add("Interactions/" + first + ": " + (e.message ?: e.javaClass.simpleName))
+                    sendJs("window.onKeyTestResult && window.onKeyTestResult(false," + JSONObject.quote(notes.joinToString("\n")) + ")")
                 }
             }
         }
@@ -214,36 +220,65 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun runGeneration(key: String, content: String) {
         val errors = mutableListOf<String>()
+        var busy = 0
+        var other = 0
         val chain = buildModelChain(errors)
-        progress("الموديلات المتاحة: " + chain.joinToString(", "))
+        progress("الموديلات اللي هنجربها: " + chain.joinToString(", "))
 
         for (m in chain) {
-            progress("ببعت للموديل $m ...")
+            progress("ببعت للموديل " + m + " ...")
             try {
-                val text = callGenerateContent(key, m, buildPrompt(content))
+                val text = callWithRetry(key, m, buildPrompt(content), useInteractions = false)
                 prefs.edit().putString("last_model", m).apply()
                 sendJs("window.onGenerated && window.onGenerated(" + JSONObject.quote(text) + "," + JSONObject.quote(m) + ")")
                 return
             } catch (e: GeminiHttpException) {
+                if (e.code == 503) busy++ else other++
                 errors.add(describe(m, e))
                 if (authFailure(e)) { failWith(errors); return }
             } catch (e: Exception) {
-                errors.add("$m → " + (e.message ?: e.javaClass.simpleName))
+                other++
+                errors.add(m + " → " + (e.message ?: e.javaClass.simpleName))
             }
         }
 
-        progress("generateContent فشل مع كل الموديلات، بجرب Interactions API ...")
-        for (m in chain.take(3)) {
+        progress("generateContent مش نافع، بجرب Interactions API ...")
+        for (m in chain.take(4)) {
             try {
-                val text = callInteractions(key, m, buildPrompt(content))
-                prefs.edit().putString("last_model", "$m (Interactions)").apply()
-                sendJs("window.onGenerated && window.onGenerated(" + JSONObject.quote(text) + "," + JSONObject.quote("$m (Interactions)") + ")")
+                val text = callWithRetry(key, m, buildPrompt(content), useInteractions = true)
+                prefs.edit().putString("last_model", m + " (Interactions)").apply()
+                sendJs("window.onGenerated && window.onGenerated(" + JSONObject.quote(text) + "," + JSONObject.quote(m + " (Interactions)") + ")")
                 return
+            } catch (e: GeminiHttpException) {
+                if (e.code == 503) busy++ else other++
+                errors.add("Interactions/" + m + " → " + (e.message ?: e.javaClass.simpleName))
             } catch (e: Exception) {
-                errors.add("Interactions/$m → " + (e.message ?: e.javaClass.simpleName))
+                other++
+                errors.add("Interactions/" + m + " → " + (e.message ?: e.javaClass.simpleName))
             }
         }
-        failWith(errors)
+
+        if (busy > 0 && other == 0) {
+            sendJs("window.onBusy && window.onBusy(" + JSONObject.quote(errors.joinToString("\n")) + ")")
+        } else {
+            failWith(errors)
+        }
+    }
+
+    private fun callWithRetry(key: String, model: String, prompt: String, useInteractions: Boolean, tiny: Boolean = false): String {
+        val waits = longArrayOf(0L, 2000L, 4000L)
+        var lastError: Exception? = null
+        for (wait in waits) {
+            if (wait > 0) Thread.sleep(wait)
+            try {
+                return if (useInteractions) callInteractions(key, model, prompt)
+                else callGenerateContent(key, model, prompt, tiny)
+            } catch (e: GeminiHttpException) {
+                lastError = e
+                if (e.code != 503) throw e
+            }
+        }
+        throw lastError ?: IllegalStateException("فشل غير معروف")
     }
 
     private fun fail(msg: String) {
@@ -268,17 +303,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
 
     private fun buildModelChain(errors: MutableList<String>): List<String> {
         val chain = LinkedHashSet<String>()
+        val selected = prefs.getString("model", DEFAULT_MODEL).orEmpty().trim()
+        if (selected.isNotBlank() && selected != "auto") chain.add(selected)
+        chain.addAll(PRIORITY_MODELS)
         try {
             val discovered = listModels(sanitizeKey(prefs.getString("api_key", "").orEmpty()))
             if (discovered.isEmpty()) errors.add("اكتشاف الموديلات: القائمة رجعت فاضية.")
-            chain.addAll(discovered.take(3))
+            discovered.filter { it.contains("flash") || it.contains("lite") }.forEach { chain.add(it) }
         } catch (e: Exception) {
             errors.add("اكتشاف الموديلات: " + (e.message ?: e.javaClass.simpleName))
         }
-        val selected = prefs.getString("model", DEFAULT_MODEL).orEmpty().trim()
-        if (selected.isNotBlank() && selected != DEFAULT_MODEL) chain.add(selected)
-        chain.addAll(KNOWN_GOOD_MODELS)
-        return chain.toList().take(6)
+        return chain.toList().take(8)
     }
 
     private fun listModels(apiKey: String): List<String> {
@@ -405,13 +440,17 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         $source
     """.trimIndent()
 
-    private fun callGenerateContent(apiKey: String, model: String, prompt: String): String {
+    private fun callGenerateContent(apiKey: String, model: String, prompt: String, tiny: Boolean = false): String {
         val endpoint = "$BASE/models/" + URLEncoder.encode(model, "UTF-8") + ":generateContent"
         val generationConfig = JSONObject()
-            .put("responseMimeType", "application/json")
-            .put("maxOutputTokens", 8192)
-        if (model.startsWith("gemini-2.5") || model.startsWith("gemini-3")) {
-            generationConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+        if (tiny) {
+            generationConfig.put("maxOutputTokens", 32)
+        } else {
+            generationConfig.put("responseMimeType", "application/json")
+            generationConfig.put("maxOutputTokens", 8192)
+            if (model.startsWith("gemini-2.5")) {
+                generationConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+            }
         }
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))

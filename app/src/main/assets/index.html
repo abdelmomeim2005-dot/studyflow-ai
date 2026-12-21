@@ -77,7 +77,7 @@ footer{padding:14px;text-align:center;color:#8991a2;font-size:12px}
 <div class="panel"><h1>الإعدادات</h1>
 <label>Gemini API Key</label><input id="apiKey" type="password" placeholder="الصق مفتاح API هنا" autocomplete="off">
 <p class="muted" id="keyHint">يُحفظ المفتاح محلياً على جهازك ولا يُضمّن داخل ملفات التطبيق.</p>
-<label>الموديل</label><select id="model"><option value="auto">اكتشاف تلقائي (مستحسن)</option><option value="gemini-flash-latest">gemini-flash-latest</option><option value="gemini-3.8-flash">gemini-3.8-flash</option><option value="gemini-2.5-flash">gemini-2.5-flash</option></select>
+<label>الموديل</label><select id="model"><option value="auto">اكتشاف تلقائي (مستحسن)</option><option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite</option><option value="gemini-3.5-flash">gemini-3.5-flash</option><option value="gemini-3.8-flash">gemini-3.8-flash</option><option value="gemini-flash-latest">gemini-flash-latest</option></select>
 <label>حجم الخط: <span id="fontLabel">18</span></label><input id="fontSize" type="range" min="14" max="30" value="18" oninput="fontLabel.textContent=this.value">
 <button style="width:100%" onclick="saveSettings()">حفظ الإعدادات</button>
 <button class="ghost" style="width:100%;margin-top:10px" onclick="testKey()">جرب المفتاح</button>
@@ -87,7 +87,7 @@ footer{padding:14px;text-align:center;color:#8991a2;font-size:12px}
 </main>
 <footer>StudyFlow AI · تعلّم خطوة بخطوة</footer>
 
-<div id="banner"><b id="bannerTitle"></b><pre id="bannerText"></pre><button class="close" onclick="hideBanner()">تمام</button></div>
+<div id="banner"><b id="bannerTitle"></b><p id="bannerMsg" style="margin:0 0 8px;font-size:16px;font-weight:700"></p><pre id="bannerText"></pre><button id="bannerRetry" class="close" style="display:none;background:#315efb;color:#fff" onclick="retryGeneration()">جرب تاني</button><button class="close" onclick="hideBanner()">تمام</button></div>
 
 <script>
 let lesson=null, index=0, playing=false, paused=false, playToken=0, quizIndex=0, score=0, answered=false;
@@ -104,13 +104,21 @@ function status(t){ const s=$('status'); if(s) s.textContent=t; }
 function hint(t){ const h=$('boardHint'); if(h) h.textContent=t; }
 function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
 
-function showBanner(title, text, info){
+function showBanner(title, message, info, details, retry){
   $('bannerTitle').textContent=title||'';
-  $('bannerText').textContent=text||'';
+  const hasDetails = (details !== undefined && details !== null);
+  const msg = hasDetails ? (message||'') : '';
+  const detail = hasDetails ? (details||'') : (message||'');
+  $('bannerMsg').textContent=msg;
+  $('bannerMsg').style.display = msg ? 'block' : 'none';
+  $('bannerText').textContent=detail;
+  $('bannerText').style.display = detail ? 'block' : 'none';
   const b=$('banner');
   b.className = info ? 'info' : '';
   b.style.display='block';
+  $('bannerRetry').style.display = retry ? 'block' : 'none';
 }
+function retryGeneration(){ hideBanner(); startGeneration(); }
 function hideBanner(){ $('banner').style.display='none'; }
 
 /* ---------- generate ---------- */
@@ -178,7 +186,11 @@ function onFileLoaded(text, name, pages){
 function onGenerateProgress(msg){ status(msg); showBanner('جاري التوليد', msg, true); }
 function onGenerateError(msg){
   status('فشل التوليد.');
-  showBanner('فشل التوليد — التفاصيل:', msg || 'خطأ غير معروف');
+  showBanner('فشل التوليد','حصل خطأ أثناء التوليد. التفاصيل تحت:',false,msg||'خطأ غير معروف');
+}
+function onBusy(details){
+  status('جوجل مشغولة دلوقتي.');
+  showBanner('جوجل مشغولة دلوقتي','جرب تاني بعد دقيقة.',false,details||'',true);
 }
 
 /* ---------- normalize whatever the model returned ---------- */
@@ -399,8 +411,8 @@ function onKeyTestResult(ok, msg){
   const out=$('keyTestOut');
   out.style.display='block';
   out.textContent=msg||'';
-  if(ok===true){ out.style.color='#1f7a45'; refreshKeyHint(); showBanner('المفتاح شغال', msg, true); }
-  else if(ok===false){ out.style.color='#a3261c'; showBanner('المفتاح مش شغال — التفاصيل:', msg, false); }
+  if(ok===true){ out.style.color='#1f7a45'; refreshKeyHint(); showBanner('المفتاح شغال','تمام ✅',true,msg); }
+  else if(ok===false){ out.style.color='#a3261c'; showBanner('المفتاح مش شغال','شوف التفاصيل تحت:',false,msg); }
 }
 function refreshKeyHint(){
   try{
