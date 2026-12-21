@@ -17,12 +17,17 @@ textarea,input,select{width:100%;padding:13px;border:1px solid #dce2ed;border-ra
 textarea{min-height:190px;resize:vertical}.actions{display:flex;gap:9px;flex-wrap:wrap}.nav{display:flex;gap:8px;padding:10px 14px;background:#fff;border-bottom:1px solid var(--line);overflow:auto}.nav button{white-space:nowrap;padding:10px 14px}
 .hidden{display:none!important}.board{background:#fff;border:2px solid #e7eaf0;border-radius:5px;min-height:330px;max-height:52vh;overflow-y:auto;padding:24px;margin:14px 0;box-shadow:0 5px 20px #18233b0d}
 .board h2{color:#2448d8;border-bottom:2px solid #dce5ff;padding-bottom:10px}.point{font-size:var(--lesson-size,20px);line-height:1.9;white-space:pre-wrap}
-.caret{display:inline-block;width:3px;height:1em;background:#2448d8;vertical-align:-2px;animation:blink 1s steps(1) infinite;margin-inline-start:2px}
-@keyframes blink{50%{opacity:0}}
 .progress{height:7px;background:#edf0f6;border-radius:9px;overflow:hidden}.progress>div{height:100%;background:var(--blue);width:0}
 .question{font-size:20px;line-height:1.7;font-weight:700}.option{display:block;width:100%;text-align:right;background:#f5f7fb;color:#1c2940;margin:9px 0;border:1px solid #e3e8f1}.option.correct{background:#e6f7ed;border-color:#32a66b}.option.wrong{background:#fff0ef;border-color:#e36c62}
 #status{padding:10px 12px;border-radius:10px;background:#eef2ff;color:#2545b7;margin:12px 0;font-size:14px;white-space:pre-wrap}
 footer{padding:14px;text-align:center;color:#8991a2;font-size:12px}
+#banner{position:fixed;left:12px;right:12px;bottom:12px;background:#fff;border:2px solid #e36c62;border-radius:14px;padding:14px;box-shadow:0 10px 30px #0002;z-index:99;max-height:62vh;overflow:auto;display:none}
+#banner.info{border-color:#315efb}
+#banner b{display:block;margin-bottom:6px;font-size:16px}
+#banner pre{white-space:pre-wrap;font-family:inherit;font-size:14px;line-height:1.7;margin:0;color:#7a1f1f;direction:ltr;text-align:left}
+#banner.info pre{color:#1d3a8a;direction:rtl;text-align:right}
+#banner .close{margin-top:10px;background:#f1f3f7;color:#273247}
+#keyTestOut{white-space:pre-wrap;font-family:inherit;font-size:14px;background:#f7f9ff;border:1px solid var(--line);border-radius:10px;padding:10px;margin-top:10px;display:none;direction:ltr;text-align:left}
 </style>
 </head>
 <body>
@@ -62,12 +67,17 @@ footer{padding:14px;text-align:center;color:#8991a2;font-size:12px}
 <div class="panel"><h1>الإعدادات</h1>
 <label>Gemini API Key</label><input id="apiKey" type="password" placeholder="الصق مفتاح API هنا" autocomplete="off">
 <p class="muted" id="keyHint">يُحفظ المفتاح محلياً على جهازك ولا يُضمّن داخل ملفات التطبيق.</p>
-<label>الموديل</label><select id="model"><option value="gemini-2.5-flash">gemini-2.5-flash (افتراضي)</option><option value="gemini-2.5-pro">gemini-2.5-pro</option><option value="gemini-2.0-flash">gemini-2.0-flash</option></select>
+<label>الموديل</label><select id="model"><option value="gemini-2.5-flash">gemini-2.5-flash (افتراضي)</option><option value="gemini-2.5-pro">gemini-2.5-pro</option><option value="gemini-2.0-flash">gemini-2.0-flash</option><option value="gemini-1.5-flash">gemini-1.5-flash</option></select>
 <label>حجم الخط: <span id="fontLabel">18</span></label><input id="fontSize" type="range" min="14" max="30" value="18" oninput="fontLabel.textContent=this.value">
 <button style="width:100%" onclick="saveSettings()">حفظ الإعدادات</button>
+<button class="ghost" style="width:100%;margin-top:10px" onclick="testKey()">جرب المفتاح</button>
+<pre id="keyTestOut"></pre>
 </div></section>
 </main>
 <footer>StudyFlow AI · تعلّم خطوة بخطوة</footer>
+
+<div id="banner"><b id="bannerTitle"></b><pre id="bannerText"></pre><button class="close" onclick="hideBanner()">تمام</button></div>
+
 <script>
 let lesson=null, index=0, playing=false, paused=false, playToken=0, quizIndex=0, score=0, answered=false;
 let speechWaiter=null, speechSeq=0;
@@ -77,32 +87,119 @@ function show(id){
   document.querySelectorAll('.screen').forEach(x=>x.classList.add('hidden'));
   $(id).classList.remove('hidden');
   if(id==='lesson' && !playing) renderPoint();
+  if(id==='quiz' && lesson) renderQuiz();
 }
 function status(t){ const s=$('status'); if(s) s.textContent=t; }
 function hint(t){ const h=$('boardHint'); if(h) h.textContent=t; }
 function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
 
-function startGeneration(){
-  const text=$('source').value.trim();
-  if(!text){ status('أضف نص المحاضرة أو اختر ملفاً أولاً.'); return; }
-  cancelPlayback();
-  status('جاري إنشاء الشرح والأسئلة... قد يستغرق ذلك بعض الوقت.');
-  Android.generate(text);
+function showBanner(title, text, info){
+  $('bannerTitle').textContent=title||'';
+  $('bannerText').textContent=text||'';
+  const b=$('banner');
+  b.className = info ? 'info' : '';
+  b.style.display='block';
 }
-function onFileLoaded(text){ $('source').value=text; status('تم تحميل الملف. راجع النص ثم اضغط ابدأ الشرح.'); }
-function onGenerateError(msg){ status(msg); hint(msg); }
+function hideBanner(){ $('banner').style.display='none'; }
 
-function onGenerated(data){
-  try{
-    if(!Array.isArray(data.explanation)||!data.explanation.length) throw Error('النتيجة لا تحتوي على شرح.');
-    if(!Array.isArray(data.quiz)||!data.quiz.length) throw Error('النتيجة لا تحتوي على أسئلة.');
-    lesson=data; index=0; quizIndex=0; score=0; answered=false;
-    Android.saveLesson(JSON.stringify(data));
-    status('تم إنشاء الشرح والكويز بنجاح (' + data.explanation.length + ' نقطة و' + data.quiz.length + ' سؤال).');
-    initQuiz();
-    show('lesson');
-    startPlayback(0);
-  }catch(e){ status('تعذر تجهيز النتيجة: '+e.message); }
+/* ---------- generate ---------- */
+function startGeneration(){
+  hideBanner();
+  const text=$('source').value.trim();
+  if(!text){ status('مفيش محتوى.'); showBanner('مفيش محتوى','اختار ملف محاضرة أو الزق النص الأول.'); return; }
+  let hasKey=true;
+  try{ hasKey = window.Android ? Android.hasKey() : false; }catch(e){ hasKey=false; }
+  if(!hasKey){
+    status('مفيش مفتاح Gemini محفوظ.');
+    showBanner('مفيش مفتاح Gemini','افتح الإعدادات ← الصق المفتاح ← اضغط «حفظ الإعدادات» ← وبعدها «جرب المفتاح».');
+    show('settings');
+    return;
+  }
+  status('جاري الإرسال لجوجل...');
+  showBanner('جاري التوليد','ببعت المحتوى لموديل Gemini، استنى شوية...', true);
+  try{ Android.generate(text); }
+  catch(e){ showBanner('مشكلة في التطبيق', String(e)); }
+}
+
+function onFileLoaded(text){ $('source').value=text; status('تم تحميل الملف ('+text.length+' حرف). راجع النص ثم اضغط ابدأ الشرح.'); hideBanner(); }
+function onGenerateProgress(msg){ status(msg); showBanner('جاري التوليد', msg, true); }
+function onGenerateError(msg){
+  status('فشل التوليد.');
+  showBanner('فشل التوليد — التفاصيل:', msg || 'خطأ غير معروف');
+}
+
+/* ---------- normalize whatever the model returned ---------- */
+function toPoints(arr){
+  if(!Array.isArray(arr)) return [];
+  return arr.map(function(p){
+    if(p==null) return null;
+    if(typeof p==='string'){ const s=p.trim(); return s?{title:'',text:s}:null; }
+    if(typeof p==='object'){
+      const title=p.title||p.heading||p.point||p.name||'';
+      const text=p.text||p.body||p.content||p.detail||p.description||'';
+      if(!String(text).trim() && !String(title).trim()) return null;
+      return {title:String(title||''), text:String(text||title||'')};
+    }
+    return null;
+  }).filter(Boolean);
+}
+function toQuiz(arr){
+  if(!Array.isArray(arr)) return [];
+  return arr.map(function(q){
+    if(!q || typeof q!=='object') return null;
+    const question=q.question||q.q||q.title||'';
+    const options=(q.options||q.answers||q.choices||[]).map(String);
+    if(!question || options.length<2) return null;
+    let ans=q.correctIndex;
+    if(ans===undefined) ans=q.answer;
+    if(ans===undefined) ans=q.correct;
+    if(typeof ans==='string'){ const i=options.indexOf(ans); ans = i>=0?i:0; }
+    if(typeof ans!=='number' || ans<0 || ans>=options.length) ans=0;
+    return {question:String(question), options:options, correctIndex:ans, explanation:String(q.explanation||q.explain||'')};
+  }).filter(Boolean);
+}
+function buildLesson(raw, model){
+  let t=String(raw==null?'':raw).trim();
+  if(!t) throw new Error('الموديل رجع رد فاضي.');
+  t=t.replace(/^\uFEFF/,'').replace(/^```(json)?/i,'').replace(/```$/,'').trim();
+  let data=null;
+  const chunks=[];
+  const first=t.indexOf('{'), last=t.lastIndexOf('}');
+  if(first>=0 && last>first) chunks.push(t.slice(first,last+1));
+  chunks.push(t);
+  for(const c of chunks){
+    try{ data=JSON.parse(c); break; }catch(e){}
+    try{ data=JSON.parse(c.replace(/,\s*([}\]])/g,'$1')); break; }catch(e){}
+  }
+  let points=[], quiz=[], title='شرح المحاضرة';
+  if(data && typeof data==='object'){
+    title=data.title||data.name||title;
+    points=toPoints(data.explanation||data.points||data.sections||data.slides||[]);
+    quiz=toQuiz(data.quiz||data.questions||data.mcqs||[]);
+  }
+  if(!points.length){
+    const clean=t.replace(/```/g,'').replace(/[{}]/g,' ').trim();
+    const paras=clean.split(/\n\s*\n|\n/).map(function(x){return x.trim();}).filter(function(x){return x.length>0;});
+    points=paras.map(function(p){return {title:'',text:p};});
+  }
+  if(!points.length) throw new Error('مفيش نقاط مفهومة في رد الموديل.');
+  return {title:title, explanation:points, quiz:quiz, model:model||'', created:Date.now()};
+}
+
+function onGenerated(raw, model){
+  let data;
+  try{ data=buildLesson(raw, model); }
+  catch(e){
+    showBanner('رد الموديل مش مفهوم', (e&&e.message?e.message:String(e))+'\n\nأول 500 حرف من الرد:\n'+String(raw||'').slice(0,500));
+    status('تعذر تجهيز الشرح.');
+    return;
+  }
+  lesson=data; index=0; quizIndex=0; score=0; answered=false;
+  try{ Android.saveLesson(JSON.stringify(data)); }catch(e){}
+  hideBanner();
+  status('تم التوليد بالموديل '+(data.model||'')+' — '+data.explanation.length+' نقطة و'+data.quiz.length+' سؤال.');
+  show('lesson');
+  startPlayback(0);
 }
 
 /* ---------- board ---------- */
@@ -127,21 +224,19 @@ async function writePoint(p, token){
     if(token!==playToken) return false;
     while(paused){ await sleep(120); if(token!==playToken) return false; }
     $('pointText').textContent=full.slice(0,i);
-    if(i%8===0){
-      const b=$('.board'); if(b) b.scrollTop=b.scrollHeight;
-    }
+    if(i%8===0){ const b=document.querySelector('.board'); if(b) b.scrollTop=b.scrollHeight; }
     await sleep(speed);
   }
-  const b=$('.board'); if(b) b.scrollTop=b.scrollHeight;
+  const b=document.querySelector('.board'); if(b) b.scrollTop=b.scrollHeight;
   return true;
 }
 
 function speakAndWait(text){
-  return new Promise(resolve=>{
+  return new Promise(function(resolve){
     if(!window.Android){ resolve(); return; }
     const id='u'+(++speechSeq);
     let done=false;
-    const finish=()=>{ if(done) return; done=true; if(speechWaiter===finish) speechWaiter=null; resolve(); };
+    const finish=function(){ if(done) return; done=true; if(speechWaiter===finish) speechWaiter=null; resolve(); };
     speechWaiter=finish;
     try{ Android.speak(text, id); }catch(e){ finish(); return; }
     setTimeout(finish, 5000 + text.length*110);
@@ -162,48 +257,36 @@ async function playPoint(i, token){
   if(token!==playToken) return;
   await sleep(700);
   if(token!==playToken) return;
-  if(i+1<points.length){
-    playPoint(i+1, token);
-  }else{
+  if(i+1<points.length){ playPoint(i+1, token); }
+  else{
     playing=false;
     $('playBtn').textContent='تشغيل';
     hint('خلصنا كل النقط. اضغط «التالي» أو روح للكويز.');
   }
 }
 
-function startPlayback(from){
-  playing=true; paused=false;
-  playToken++;
-  const token=playToken;
-  renderPoint();
-  playPoint(from, token);
-}
+function startPlayback(from){ playing=true; paused=false; playToken++; const token=playToken; renderPoint(); playPoint(from, token); }
 function cancelPlayback(){
   playing=false; paused=false; playToken++;
   if(window.Android){ try{ Android.stopSpeaking(); }catch(e){} }
   if(speechWaiter) speechWaiter();
 }
 function togglePlay(){
-  if(!lesson) return;
+  if(!lesson){ showBanner('مفيش شرح','اعمل شرح الأول من الرئيسية.',true); return; }
   if(playing){ cancelPlayback(); renderPoint(); hint('متوقف. اضغط تشغيل عشان يكمل من نفس النقطة.'); }
-  else { startPlayback(index); }
+  else startPlayback(index);
 }
 function nextPoint(){
   if(!lesson) return;
-  const total=lesson.explanation.length;
   const resume=playing;
-  if(index+1>=total){ cancelPlayback(); show('quiz'); return; }
-  cancelPlayback();
-  index++;
-  renderPoint();
+  if(index+1>=lesson.explanation.length){ cancelPlayback(); show('quiz'); return; }
+  cancelPlayback(); index++; renderPoint();
   if(resume) startPlayback(index);
 }
 function previousPoint(){
   if(!lesson) return;
   const resume=playing;
-  cancelPlayback();
-  if(index>0) index--;
-  renderPoint();
+  cancelPlayback(); if(index>0) index--; renderPoint();
   if(resume) startPlayback(index);
 }
 function changeRate(v){ $('rateLabel').textContent=Number(v).toFixed(1)+'×'; if(window.Android) Android.setSpeechRate(Number(v)); }
@@ -211,42 +294,59 @@ function changeRate(v){ $('rateLabel').textContent=Number(v).toFixed(1)+'×'; if
 /* ---------- quiz ---------- */
 function initQuiz(){ quizIndex=0; score=0; answered=false; renderQuiz(); }
 function renderQuiz(){
-  if(!lesson){ return; }
+  if(!lesson){ $('quizArea').innerHTML='<p class="muted">أنشئ شرحاً أولاً لبدء الكويز.</p>'; return; }
+  if(!lesson.quiz || !lesson.quiz.length){ $('quizArea').innerHTML='<p class="muted">الدرس ده مفيهوش أسئلة (الموديل مرجعش كويز). السبورة شغالة عادي.</p>'; return; }
+  if(quizIndex>=lesson.quiz.length){ showResult(); return; }
   const q=lesson.quiz[quizIndex];
   $('quizArea').innerHTML='';
   const head=document.createElement('p'); head.className='muted'; head.textContent='السؤال '+(quizIndex+1)+' من '+lesson.quiz.length+' · الدرجة '+score; $('quizArea').append(head);
   const question=document.createElement('div'); question.className='question'; question.textContent=q.question; $('quizArea').append(question);
-  q.options.forEach((op,i)=>{
-    const b=document.createElement('button'); b.className='option'; b.textContent=op; b.onclick=()=>answer(i,b); $('quizArea').append(b);
-  });
+  q.options.forEach(function(op,i){ const b=document.createElement('button'); b.className='option'; b.textContent=op; b.onclick=function(){ answer(i,b); }; $('quizArea').append(b); });
   const feedback=document.createElement('p'); feedback.id='feedback'; $('quizArea').append(feedback);
 }
 function answer(i,btn){
   if(answered) return;
   answered=true;
   const q=lesson.quiz[quizIndex];
-  const buttons=[...$('quizArea').querySelectorAll('.option')];
-  buttons.forEach((b,n)=>{ b.disabled=true; if(n===q.correctIndex) b.classList.add('correct'); else if(n===i) b.classList.add('wrong'); });
+  const buttons=[].slice.call($('quizArea').querySelectorAll('.option'));
+  buttons.forEach(function(b,n){ b.disabled=true; if(n===q.correctIndex) b.classList.add('correct'); else if(n===i) b.classList.add('wrong'); });
   if(i===q.correctIndex) score++;
   $('feedback').textContent=(i===q.correctIndex?'إجابة صحيحة! ':'إجابة غير صحيحة. ')+(q.explanation||'');
   const next=document.createElement('button'); next.style.marginTop='12px';
-  next.textContent=quizIndex===lesson.quiz.length-1?'عرض النتيجة':'السؤال التالي';
-  next.onclick=()=>{ if(quizIndex===lesson.quiz.length-1) showResult(); else { quizIndex++; answered=false; renderQuiz(); } };
+  next.textContent=(quizIndex===lesson.quiz.length-1)?'عرض النتيجة':'السؤال التالي';
+  next.onclick=function(){ if(quizIndex===lesson.quiz.length-1) showResult(); else { quizIndex++; answered=false; renderQuiz(); } };
   $('quizArea').append(next);
 }
 function showResult(){
-  const pct=Math.round(score*100/lesson.quiz.length);
-  $('quizArea').innerHTML='<h2>انتهى الكويز!</h2><p>درجتك: <strong>'+score+' / '+lesson.quiz.length+'</strong> ('+pct+'%)</p><button onclick="initQuiz()">إعادة الكويز</button>';
+  const total=lesson.quiz.length;
+  const pct=Math.round(score*100/total);
+  $('quizArea').innerHTML='<h2>انتهى الكويز!</h2><p>درجتك: <strong>'+score+' / '+total+'</strong> ('+pct+'%)</p><button onclick="initQuiz()">إعادة الكويز</button>';
 }
 
 /* ---------- settings ---------- */
 function saveSettings(){
   const key=$('apiKey').value.trim();
-  Android.saveSettings(key, $('model').value, Number($('fontSize').value));
+  try{ Android.saveSettings(key, $('model').value, Number($('fontSize').value)); }catch(e){}
   window.lessonFont=Number($('fontSize').value);
   $('apiKey').value='';
   status(key ? 'تم حفظ الإعدادات على الجهاز.' : 'تم حفظ الإعدادات. المفتاح المحفوظ قبل كده لسه شغال.');
   refreshKeyHint();
+}
+function testKey(){
+  const typed=$('apiKey').value.trim();
+  const out=$('keyTestOut');
+  out.style.display='block'; out.style.color='#1d3a8a'; out.textContent='بجرب المفتاح...';
+  try{
+    if(typed){ Android.saveSettings(typed, $('model').value, Number($('fontSize').value)); $('apiKey').value=''; refreshKeyHint(); }
+    Android.testKey(typed);
+  }catch(e){ out.style.color='#a3261c'; out.textContent='مشكلة: '+e; }
+}
+function onKeyTestResult(ok, msg){
+  const out=$('keyTestOut');
+  out.style.display='block';
+  out.textContent=msg||'';
+  if(ok===true){ out.style.color='#1f7a45'; showBanner('المفتاح شغال', msg, true); }
+  else if(ok===false){ out.style.color='#a3261c'; showBanner('المفتاح مش شغال — التفاصيل:', msg, false); }
 }
 function refreshKeyHint(){
   try{
@@ -255,7 +355,7 @@ function refreshKeyHint(){
     if(s.hasKey) $('apiKey').placeholder='مفتاح محفوظ — اكتب مفتاح جديد للتغيير';
   }catch(e){}
 }
-function onTtsReady(ok){ if(!ok) hint('تنبيه: بيانات الصوت العربي مش متاحة على الجهاز، السبورة هتشتغل بدون صوت. تقدر تنزّلها من إعدادات تحويل النص إلى كلام.'); }
+function onTtsReady(ok){ if(!ok) hint('تنبيه: بيانات الصوت العربي مش متاحة على الجهاز، السبورة هتشتغل بدون صوت.'); }
 
 (function init(){
   try{
@@ -267,6 +367,7 @@ function onTtsReady(ok){ if(!ok) hint('تنبيه: بيانات الصوت ال�
     const cached=Android.loadLesson();
     if(cached){ lesson=JSON.parse(cached); renderPoint(); initQuiz(); status('آخر شرح محفوظ جاهز على السبورة.'); }
     refreshKeyHint();
+    if(!s.hasKey) showBanner('محتاج مفتاح Gemini','افتح الإعدادات، الصق المفتاح، اضغط حفظ، وبعدها «جرب المفتاح» عشان نتأكد إنه شغال.', true);
   }catch(e){}
 })();
 </script>
