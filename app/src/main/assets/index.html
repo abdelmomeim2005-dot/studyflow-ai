@@ -1,0 +1,273 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta name="theme-color" content="#f5f7fb">
+<title>StudyFlow AI</title>
+<style>
+:root{--ink:#172033;--muted:#6b7280;--blue:#315efb;--line:#e5e9f2;--bg:#f5f7fb}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:Tahoma,Arial,sans-serif;font-size:18px}
+header{padding:22px 18px 14px;background:#fff;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center}
+.brand{font-size:22px;font-weight:800}.brand span{color:var(--blue)}button{border:0;border-radius:13px;padding:13px 17px;font-size:16px;font-weight:700;background:var(--blue);color:#fff;cursor:pointer}
+button.secondary{background:#eef2ff;color:#2448d8}button.ghost{background:#f1f3f7;color:#273247}button:disabled{opacity:.45}
+main{max-width:850px;margin:auto;padding:18px}.panel{background:#fff;border:1px solid var(--line);border-radius:20px;padding:18px;margin:14px 0;box-shadow:0 4px 18px #1a2a4a08}
+h1{font-size:25px;margin:5px 0 12px}h2{font-size:21px;margin:0 0 12px}p{line-height:1.8}.muted{color:var(--muted);font-size:14px}
+textarea,input,select{width:100%;padding:13px;border:1px solid #dce2ed;border-radius:12px;font:inherit;background:#fff;color:var(--ink);margin:7px 0 12px}
+textarea{min-height:190px;resize:vertical}.actions{display:flex;gap:9px;flex-wrap:wrap}.nav{display:flex;gap:8px;padding:10px 14px;background:#fff;border-bottom:1px solid var(--line);overflow:auto}.nav button{white-space:nowrap;padding:10px 14px}
+.hidden{display:none!important}.board{background:#fff;border:2px solid #e7eaf0;border-radius:5px;min-height:330px;max-height:52vh;overflow-y:auto;padding:24px;margin:14px 0;box-shadow:0 5px 20px #18233b0d}
+.board h2{color:#2448d8;border-bottom:2px solid #dce5ff;padding-bottom:10px}.point{font-size:var(--lesson-size,20px);line-height:1.9;white-space:pre-wrap}
+.caret{display:inline-block;width:3px;height:1em;background:#2448d8;vertical-align:-2px;animation:blink 1s steps(1) infinite;margin-inline-start:2px}
+@keyframes blink{50%{opacity:0}}
+.progress{height:7px;background:#edf0f6;border-radius:9px;overflow:hidden}.progress>div{height:100%;background:var(--blue);width:0}
+.question{font-size:20px;line-height:1.7;font-weight:700}.option{display:block;width:100%;text-align:right;background:#f5f7fb;color:#1c2940;margin:9px 0;border:1px solid #e3e8f1}.option.correct{background:#e6f7ed;border-color:#32a66b}.option.wrong{background:#fff0ef;border-color:#e36c62}
+#status{padding:10px 12px;border-radius:10px;background:#eef2ff;color:#2545b7;margin:12px 0;font-size:14px;white-space:pre-wrap}
+footer{padding:14px;text-align:center;color:#8991a2;font-size:12px}
+</style>
+</head>
+<body>
+<header><div class="brand">StudyFlow <span>AI</span></div><button class="ghost" onclick="show('settings')">⚙ الإعدادات</button></header>
+<nav class="nav">
+<button class="secondary" onclick="show('home')">الرئيسية</button>
+<button class="secondary" onclick="show('lesson')">السبورة</button>
+<button class="secondary" onclick="show('quiz')">الكويز</button>
+</nav>
+<main>
+<section id="home" class="screen">
+<div class="panel"><h1>خلّي مذاكرتك أسهل</h1><p class="muted">ارفع محاضرتك أو الصق النص، وسيحوّله StudyFlow AI إلى شرح صوتي وكويز.</p>
+<div class="actions"><button onclick="Android.pickFile()">اختيار PDF أو TXT</button><button class="ghost" onclick="document.getElementById('source').value=''">مسح النص</button></div>
+<label for="source">محتوى المحاضرة</label><textarea id="source" placeholder="الصق نص المحاضرة هنا..."></textarea>
+<button style="width:100%" onclick="startGeneration()">ابدأ الشرح</button>
+<div id="status">جاهز لاستقبال المحاضرة.</div>
+</div>
+</section>
+
+<section id="lesson" class="screen hidden">
+<div class="panel"><div class="actions" style="justify-content:space-between"><h1>السبورة الذكية</h1><span class="muted" id="counter">0 / 0</span></div>
+<div class="progress"><div id="bar"></div></div>
+<div class="board"><h2 id="pointTitle">شرح المحاضرة</h2><div id="pointText" class="point">ابدأ من الرئيسية لإنشاء شرح.</div></div>
+<p class="muted" id="boardHint">اضغط تشغيل عشان المدرس يبدأ يكتب ويقرا بصوت عربي.</p>
+<div class="actions">
+<button class="ghost" onclick="previousPoint()">السابق</button><button onclick="togglePlay()" id="playBtn">تشغيل</button><button class="ghost" onclick="nextPoint()">التالي</button>
+</div>
+<div class="panel"><label>سرعة القراءة: <span id="rateLabel">1.0×</span></label><input type="range" min=".5" max="2" step=".1" value="1" oninput="changeRate(this.value)"></div>
+</div>
+</section>
+
+<section id="quiz" class="screen hidden">
+<div class="panel"><h1>اختبر فهمك</h1><div id="quizArea"><p class="muted">أنشئ شرحاً أولاً لبدء الكويز.</p></div></div>
+</section>
+
+<section id="settings" class="screen hidden">
+<div class="panel"><h1>الإعدادات</h1>
+<label>Gemini API Key</label><input id="apiKey" type="password" placeholder="الصق مفتاح API هنا" autocomplete="off">
+<p class="muted" id="keyHint">يُحفظ المفتاح محلياً على جهازك ولا يُضمّن داخل ملفات التطبيق.</p>
+<label>الموديل</label><select id="model"><option value="gemini-2.5-flash">gemini-2.5-flash (افتراضي)</option><option value="gemini-2.5-pro">gemini-2.5-pro</option><option value="gemini-2.0-flash">gemini-2.0-flash</option></select>
+<label>حجم الخط: <span id="fontLabel">18</span></label><input id="fontSize" type="range" min="14" max="30" value="18" oninput="fontLabel.textContent=this.value">
+<button style="width:100%" onclick="saveSettings()">حفظ الإعدادات</button>
+</div></section>
+</main>
+<footer>StudyFlow AI · تعلّم خطوة بخطوة</footer>
+<script>
+let lesson=null, index=0, playing=false, paused=false, playToken=0, quizIndex=0, score=0, answered=false;
+let speechWaiter=null, speechSeq=0;
+const $=id=>document.getElementById(id);
+
+function show(id){
+  document.querySelectorAll('.screen').forEach(x=>x.classList.add('hidden'));
+  $(id).classList.remove('hidden');
+  if(id==='lesson' && !playing) renderPoint();
+}
+function status(t){ const s=$('status'); if(s) s.textContent=t; }
+function hint(t){ const h=$('boardHint'); if(h) h.textContent=t; }
+function sleep(ms){ return new Promise(r=>setTimeout(r,ms)); }
+
+function startGeneration(){
+  const text=$('source').value.trim();
+  if(!text){ status('أضف نص المحاضرة أو اختر ملفاً أولاً.'); return; }
+  cancelPlayback();
+  status('جاري إنشاء الشرح والأسئلة... قد يستغرق ذلك بعض الوقت.');
+  Android.generate(text);
+}
+function onFileLoaded(text){ $('source').value=text; status('تم تحميل الملف. راجع النص ثم اضغط ابدأ الشرح.'); }
+function onGenerateError(msg){ status(msg); hint(msg); }
+
+function onGenerated(data){
+  try{
+    if(!Array.isArray(data.explanation)||!data.explanation.length) throw Error('النتيجة لا تحتوي على شرح.');
+    if(!Array.isArray(data.quiz)||!data.quiz.length) throw Error('النتيجة لا تحتوي على أسئلة.');
+    lesson=data; index=0; quizIndex=0; score=0; answered=false;
+    Android.saveLesson(JSON.stringify(data));
+    status('تم إنشاء الشرح والكويز بنجاح (' + data.explanation.length + ' نقطة و' + data.quiz.length + ' سؤال).');
+    initQuiz();
+    show('lesson');
+    startPlayback(0);
+  }catch(e){ status('تعذر تجهيز النتيجة: '+e.message); }
+}
+
+/* ---------- board ---------- */
+function renderPoint(){
+  if(!lesson) return;
+  const points=lesson.explanation;
+  index=Math.max(0,Math.min(index,points.length-1));
+  const p=points[index];
+  $('pointTitle').textContent=p.title||('النقطة '+(index+1));
+  if(!playing) $('pointText').textContent=p.text||'';
+  $('counter').textContent=(index+1)+' / '+points.length;
+  $('bar').style.width=((index+1)/points.length*100)+'%';
+  $('playBtn').textContent=playing?'إيقاف':'تشغيل';
+  document.documentElement.style.setProperty('--lesson-size',(window.lessonFont||18)+'px');
+}
+
+async function writePoint(p, token){
+  const full=String(p.text||'').replace(/\s+/g,' ').trim();
+  const speed = full.length>700 ? 4 : (full.length>350 ? 9 : 20);
+  $('pointText').textContent='';
+  for(let i=1;i<=full.length;i++){
+    if(token!==playToken) return false;
+    while(paused){ await sleep(120); if(token!==playToken) return false; }
+    $('pointText').textContent=full.slice(0,i);
+    if(i%8===0){
+      const b=$('.board'); if(b) b.scrollTop=b.scrollHeight;
+    }
+    await sleep(speed);
+  }
+  const b=$('.board'); if(b) b.scrollTop=b.scrollHeight;
+  return true;
+}
+
+function speakAndWait(text){
+  return new Promise(resolve=>{
+    if(!window.Android){ resolve(); return; }
+    const id='u'+(++speechSeq);
+    let done=false;
+    const finish=()=>{ if(done) return; done=true; if(speechWaiter===finish) speechWaiter=null; resolve(); };
+    speechWaiter=finish;
+    try{ Android.speak(text, id); }catch(e){ finish(); return; }
+    setTimeout(finish, 5000 + text.length*110);
+  });
+}
+function onSpeechDone(id){ if(speechWaiter) speechWaiter(); }
+
+async function playPoint(i, token){
+  if(!lesson) return;
+  const points=lesson.explanation;
+  if(i<0||i>=points.length) return;
+  index=i; renderPoint();
+  hint('المدرس بيكتب النقطة '+(i+1)+'...');
+  const ok=await writePoint(points[i], token);
+  if(!ok||token!==playToken) return;
+  hint('بيقرا النقطة '+(i+1)+' بصوت عربي...');
+  await speakAndWait((points[i].title||'')+'. '+(points[i].text||''));
+  if(token!==playToken) return;
+  await sleep(700);
+  if(token!==playToken) return;
+  if(i+1<points.length){
+    playPoint(i+1, token);
+  }else{
+    playing=false;
+    $('playBtn').textContent='تشغيل';
+    hint('خلصنا كل النقط. اضغط «التالي» أو روح للكويز.');
+  }
+}
+
+function startPlayback(from){
+  playing=true; paused=false;
+  playToken++;
+  const token=playToken;
+  renderPoint();
+  playPoint(from, token);
+}
+function cancelPlayback(){
+  playing=false; paused=false; playToken++;
+  if(window.Android){ try{ Android.stopSpeaking(); }catch(e){} }
+  if(speechWaiter) speechWaiter();
+}
+function togglePlay(){
+  if(!lesson) return;
+  if(playing){ cancelPlayback(); renderPoint(); hint('متوقف. اضغط تشغيل عشان يكمل من نفس النقطة.'); }
+  else { startPlayback(index); }
+}
+function nextPoint(){
+  if(!lesson) return;
+  const total=lesson.explanation.length;
+  const resume=playing;
+  if(index+1>=total){ cancelPlayback(); show('quiz'); return; }
+  cancelPlayback();
+  index++;
+  renderPoint();
+  if(resume) startPlayback(index);
+}
+function previousPoint(){
+  if(!lesson) return;
+  const resume=playing;
+  cancelPlayback();
+  if(index>0) index--;
+  renderPoint();
+  if(resume) startPlayback(index);
+}
+function changeRate(v){ $('rateLabel').textContent=Number(v).toFixed(1)+'×'; if(window.Android) Android.setSpeechRate(Number(v)); }
+
+/* ---------- quiz ---------- */
+function initQuiz(){ quizIndex=0; score=0; answered=false; renderQuiz(); }
+function renderQuiz(){
+  if(!lesson){ return; }
+  const q=lesson.quiz[quizIndex];
+  $('quizArea').innerHTML='';
+  const head=document.createElement('p'); head.className='muted'; head.textContent='السؤال '+(quizIndex+1)+' من '+lesson.quiz.length+' · الدرجة '+score; $('quizArea').append(head);
+  const question=document.createElement('div'); question.className='question'; question.textContent=q.question; $('quizArea').append(question);
+  q.options.forEach((op,i)=>{
+    const b=document.createElement('button'); b.className='option'; b.textContent=op; b.onclick=()=>answer(i,b); $('quizArea').append(b);
+  });
+  const feedback=document.createElement('p'); feedback.id='feedback'; $('quizArea').append(feedback);
+}
+function answer(i,btn){
+  if(answered) return;
+  answered=true;
+  const q=lesson.quiz[quizIndex];
+  const buttons=[...$('quizArea').querySelectorAll('.option')];
+  buttons.forEach((b,n)=>{ b.disabled=true; if(n===q.correctIndex) b.classList.add('correct'); else if(n===i) b.classList.add('wrong'); });
+  if(i===q.correctIndex) score++;
+  $('feedback').textContent=(i===q.correctIndex?'إجابة صحيحة! ':'إجابة غير صحيحة. ')+(q.explanation||'');
+  const next=document.createElement('button'); next.style.marginTop='12px';
+  next.textContent=quizIndex===lesson.quiz.length-1?'عرض النتيجة':'السؤال التالي';
+  next.onclick=()=>{ if(quizIndex===lesson.quiz.length-1) showResult(); else { quizIndex++; answered=false; renderQuiz(); } };
+  $('quizArea').append(next);
+}
+function showResult(){
+  const pct=Math.round(score*100/lesson.quiz.length);
+  $('quizArea').innerHTML='<h2>انتهى الكويز!</h2><p>درجتك: <strong>'+score+' / '+lesson.quiz.length+'</strong> ('+pct+'%)</p><button onclick="initQuiz()">إعادة الكويز</button>';
+}
+
+/* ---------- settings ---------- */
+function saveSettings(){
+  const key=$('apiKey').value.trim();
+  Android.saveSettings(key, $('model').value, Number($('fontSize').value));
+  window.lessonFont=Number($('fontSize').value);
+  $('apiKey').value='';
+  status(key ? 'تم حفظ الإعدادات على الجهاز.' : 'تم حفظ الإعدادات. المفتاح المحفوظ قبل كده لسه شغال.');
+  refreshKeyHint();
+}
+function refreshKeyHint(){
+  try{
+    const s=JSON.parse(Android.getSettings());
+    $('keyHint').textContent = s.hasKey ? 'فيه مفتاح محفوظ على جهازك. اكتب مفتاح جديد لو عايز تغيّره.' : 'يُحفظ المفتاح محلياً على جهازك ولا يُضمّن داخل ملفات التطبيق.';
+    if(s.hasKey) $('apiKey').placeholder='مفتاح محفوظ — اكتب مفتاح جديد للتغيير';
+  }catch(e){}
+}
+function onTtsReady(ok){ if(!ok) hint('تنبيه: بيانات الصوت العربي مش متاحة على الجهاز، السبورة هتشتغل بدون صوت. تقدر تنزّلها من إعدادات تحويل النص إلى كلام.'); }
+
+(function init(){
+  try{
+    const s=JSON.parse(Android.getSettings());
+    $('model').value=s.model||'gemini-2.5-flash';
+    $('fontSize').value=s.fontSize||18;
+    $('fontLabel').textContent=$('fontSize').value;
+    window.lessonFont=Number($('fontSize').value);
+    const cached=Android.loadLesson();
+    if(cached){ lesson=JSON.parse(cached); renderPoint(); initQuiz(); status('آخر شرح محفوظ جاهز على السبورة.'); }
+    refreshKeyHint();
+  }catch(e){}
+})();
+</script>
+</body></html>
