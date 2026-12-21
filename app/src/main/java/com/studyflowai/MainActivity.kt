@@ -33,6 +33,10 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
     private val worker = Executors.newSingleThreadExecutor()
     private val prefs by lazy { getSharedPreferences("studyflow_settings", MODE_PRIVATE) }
 
+    companion object {
+        private const val FALLBACK_MODEL = "gemini-2.0-flash"
+    }
+
     private val filePicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) readPickedFile(uri)
     }
@@ -125,7 +129,21 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
             }
             worker.execute {
                 try {
-                    val result = callGemini(key, model, content.take(80000))
+                    val models = if (model == FALLBACK_MODEL) listOf(model) else listOf(model, FALLBACK_MODEL)
+                    var result: JSONObject? = null
+                    var lastError: Exception? = null
+                    for (candidate in models) {
+                        try {
+                            result = callGemini(key, candidate, content.take(80000))
+                            break
+                        } catch (e: Exception) {
+                            lastError = e
+                            val msg = e.message ?: ""
+                            val modelProblem = msg.contains("HTTP 404") || msg.contains("HTTP 400")
+                            if (!modelProblem) break
+                        }
+                    }
+                    if (result == null) throw lastError ?: IllegalStateException("تعذر إنشاء الشرح")
                     val encoded = JSONObject.quote(result.toString())
                     sendJs("window.onGenerated(JSON.parse($encoded))")
                 } catch (e: Exception) {
@@ -200,9 +218,15 @@ class MainActivity : ComponentActivity(), TextToSpeech.OnInitListener {
         """.trimIndent()
 
         val endpoint = "https://generativelanguage.googleapis.com/v1beta/models/${URLEncoder.encode(model, "UTF-8")}:generateContent"
+        val generationConfig = JSONObject()
+            .put("responseMimeType", "application/json")
+            .put("maxOutputTokens", 8192)
+        if (model.startsWith("gemini-2.5")) {
+            generationConfig.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
+        }
         val body = JSONObject()
             .put("contents", JSONArray().put(JSONObject().put("parts", JSONArray().put(JSONObject().put("text", prompt)))))
-            .put("generationConfig", JSONObject().put("responseMimeType", "application/json"))
+            .put("generationConfig", generationConfig)
             .toString()
 
         val conn = (URL(endpoint).openConnection() as HttpURLConnection).apply {
